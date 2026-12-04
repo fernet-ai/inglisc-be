@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { DurableObject } from 'cloudflare:workers';
 import { handleAsNodeRequest } from 'cloudflare:node';
 import backend from './server.js';
+import lexiconModule from './services/lexicon.js';
 
 const { createApp } = backend;
 
@@ -21,6 +22,7 @@ export class GameCoordinator extends DurableObject {
       this.app = createApp({
         state,
         messageStore,
+        lexicon: env.LEXICON ? lexiconModule.createLexicon(env.LEXICON) : null,
         allowedOrigins: env.ALLOWED_ORIGINS || '',
         environment: env.ENVIRONMENT || 'production',
         messageAdminToken: env.MESSAGE_ADMIN_TOKEN,

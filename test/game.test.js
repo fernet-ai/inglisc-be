@@ -39,6 +39,61 @@ async function setupRound(call, master, body = setupBody) {
 const choice = (optionId) => ({ optionId });
 const error = (response, status, code) => { assert.equal(response.status, status); assert.equal(response.json.error.code, code); };
 
+test('expanded dictionary suggestions are private and competing translations are rejected', async (t) => {
+  const lexicon = {
+    async suggestion() { return { prompt: 'penna', translation: 'pen', sense: 'scrivere', options: ['pen', 'cat', 'dog', 'pennish', 'pennator'], correctIndex: 0 }; },
+    async translations(prompt) { return prompt === 'penna' ? [{ translation_key: 'pen', sense: 'recinto' }, { translation_key: 'pen', sense: 'scrivere' }, { translation_key: 'feather', sense: 'uccello' }] : []; },
+  };
+  const req = await fixture(t, { lexicon });
+  const { code, ps, call, get } = await players(req);
+  await call('start', 0);
+  const suggestionUrl = `/lobby/${code}/suggestion?difficulty=facile`;
+  error(await req(suggestionUrl, { method: 'GET', token: ps[1].token }), 403, 'FORBIDDEN');
+  const suggestion = await req(suggestionUrl, { method: 'GET', token: ps[0].token });
+  assert.equal(suggestion.status, 200);
+  assert.equal(suggestion.json.suggestion.translation, 'pen');
+  error(await call('setup', 1, { prompt: 'penna', options: ['pen', 'feather', 'cat', 'dog', 'bird'], correctIndex: 0 }), 403, 'FORBIDDEN');
+  error(await call('setup', 0, { prompt: 'penna', options: ['pen', 'feather', 'cat', 'dog', 'bird'], correctIndex: 0 }), 400, 'AMBIGUOUS_OPTIONS');
+  error(await call('setup', 0, { prompt: 'penna', options: ['pen', 'cat', 'dog', 'bird', 'house'], correctIndex: 0, sense: 'falso' }), 400, 'INVALID_INPUT');
+  const options = await setupRound(call, 0, { prompt: 'penna', options: ['pen', 'cat', 'dog', 'bird', 'house'], correctIndex: 0, sense: 'scrivere' });
+  const snapshot = (await get(1)).json.snapshot;
+  assert.equal(snapshot.round.correctOptionId, undefined);
+  assert.equal(snapshot.round.sense, undefined);
+  await call('initial-choice', 1, choice(options.cat));
+  await call('initial-choice', 2, choice(options.dog));
+  await call('discard', 0, choice(options.house));
+  await call('confirm', 1, choice(options.cat));
+  const result = await call('confirm', 2, choice(options.dog));
+  assert.equal(result.json.snapshot.round.result.wordmasterPoints, 3);
+  assert.equal(result.json.snapshot.round.result.sense, 'scrivere');
+});
+
+test('a bot wordmaster uses the expanded dictionary', async (t) => {
+  const difficulties = [];
+  const lexicon = {
+    async translations() { return [{ translation_key: 'cat', sense: 'animale domestico' }]; },
+    async suggestion(difficulty) {
+      difficulties.push(difficulty);
+      return { prompt: 'clessidra', translation: 'hourglass', sense: 'strumento per misurare il tempo', options: ['hourglass', 'cat', 'dog', 'clessidish', 'clessidinator'], correctIndex: 0 };
+    },
+  };
+  const req = await fixture(t, { lexicon });
+  const host = (await req('/lobby', { body: { nickname: 'Ada' } })).json;
+  const call = (action, body = {}) => req(`/lobby/${host.snapshot.code}/${action}`, { token: host.token, body });
+  const bot = (await call('add-bot')).json.snapshot.players.find(player => player.isBot);
+  await call('add-bot');
+  await call('set-bot-difficulty', { playerId: bot.id, difficulty: 'difficile' });
+  await call('start');
+  const setup = await call('setup', setupBody);
+  const wrong = setup.json.snapshot.round.options.find(option => option.text !== 'cat');
+  await call('discard', { optionId: wrong.id });
+  const next = await call('advance');
+  assert.equal(next.json.snapshot.round.wordmasterId, bot.id);
+  assert.equal(next.json.snapshot.round.prompt, 'clessidra');
+  assert.deepEqual(difficulties, ['difficile']);
+  assert.equal(next.json.snapshot.round.sense, undefined);
+});
+
 test('store state can be restored with in-progress game Maps intact', () => {
   const store = createStore();
   const { room, player } = store.create({ nickname: 'Ada' });

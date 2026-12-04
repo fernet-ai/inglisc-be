@@ -20,5 +20,12 @@
       "type": "durable-object",
       "storage": "sqlite"
     }
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "LEXICON",
+      "database_name": "inglisc-lexicon",
+      "database_id": "1f4b366b-4c9e-4c5d-ac32-dc617107dec6"
+    }
+  ]
 }

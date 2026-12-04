@@ -161,8 +161,20 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     room.game.round = { id: id(), number, wordmasterId: room.game.order[(number - 1) % room.game.order.length], prompt: null, options: [], correctId: null, initial: new Map(), discardedId: null, final: new Map(), result: null };
     room.phase = 'setup';
   }
-  function botSetup(room) {
+  function botSetup(room, suggestion) {
     const master = room.players.find((candidate) => candidate.id === room.game.round.wordmasterId);
+    if (suggestion) {
+      const options = shuffle(suggestion.options).map(value => ({ id: id(), text: value }));
+      const round = room.game.round;
+      round.prompt = suggestion.prompt;
+      round.correctId = options.find(option => key(option.text) === key(suggestion.translation)).id;
+      round.options = options;
+      round.dictionaryVerified = true;
+      round.dictionarySense = suggestion.sense;
+      room.phase = 'initial-choices';
+      changed(room);
+      return;
+    }
     const levelPairs = WORD_PAIRS.filter(([, , difficulty]) => difficulty === master.botDifficulty);
     const source = levelPairs.length ? levelPairs : WORD_PAIRS;
     const pair = source[Math.min(source.length - 1, Math.floor(random() * source.length))];
@@ -184,7 +196,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
   }
   function botInitialChoice(bot, round) {
     const correct = round.options.find((option) => option.id === round.correctId);
-    const knowsPair = isDictionaryPair(round.prompt, correct.text);
+    const knowsPair = round.dictionaryVerified ?? isDictionaryPair(round.prompt, correct.text);
     const confidence = botSkill[bot.botDifficulty] * (knowsPair ? 0.9 : 0.45);
     if (random() < confidence) return correct.id;
     const wrong = round.options.filter((option) => option.id !== round.correctId);
@@ -199,7 +211,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
   }
   function botFinalChoice(bot, round) {
     const correct = round.options.find((option) => option.id === round.correctId);
-    const knowsPair = isDictionaryPair(round.prompt, correct.text);
+    const knowsPair = round.dictionaryVerified ?? isDictionaryPair(round.prompt, correct.text);
     const initial = round.initial.get(bot.id);
     const available = round.options.filter((option) => option.id !== round.discardedId);
     const initialCorrect = initial === round.correctId;
@@ -219,22 +231,22 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     });
     const winners = guesses.filter((guess) => guess.correct);
     const correctTranslation = round.options.find((item) => item.id === round.correctId).text;
-    const dictionaryVerified = isDictionaryPair(round.prompt, correctTranslation);
+    const dictionaryVerified = round.dictionaryVerified ?? isDictionaryPair(round.prompt, correctTranslation);
     const wordmasterPoints = winners.length === 0 ? (dictionaryVerified ? 3 : 2) : winners.length === 1 && winners[0].changed ? 1 : 0;
     for (const guess of guesses) room.players.find((player) => player.id === guess.playerId).score += guess.points;
     room.players.find((player) => player.id === round.wordmasterId).score += wordmasterPoints;
-    round.result = { number: round.number, wordmasterId: round.wordmasterId, prompt: round.prompt, options: round.options, correctOptionId: round.correctId, discardedOptionId: round.discardedId, guesses, wordmasterPoints };
+    round.result = { number: round.number, wordmasterId: round.wordmasterId, prompt: round.prompt, options: round.options, correctOptionId: round.correctId, discardedOptionId: round.discardedId, guesses, wordmasterPoints, ...(round.dictionarySense ? { sense: round.dictionarySense } : {}) };
     room.game.results.push(round.result);
     room.phase = 'round-result';
   }
-  function driveBots(room) {
+  function driveBots(room, botSuggestion) {
     for (let step = 0; step < 12; step++) {
       const round = room.game?.round;
       if (!round) return;
       if (room.phase === 'setup') {
         const master = room.players.find((candidate) => candidate.id === round.wordmasterId);
         if (!master?.isBot) return;
-        botSetup(room);
+        botSetup(room, botSuggestion);
         continue;
       }
       if (room.phase === 'initial-choices') {
@@ -268,7 +280,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
       return;
     }
   }
-  function start(room, player, rematch = false) {
+  function start(room, player, rematch = false, botSuggestion) {
     phase(room, rematch ? 'game-result' : 'waiting');
     host(room, player);
     if (room.players.length !== 3) fail(409, 'NEED_THREE_PLAYERS', 'Exactly three players are required.');
@@ -276,11 +288,11 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     room.game = { order: room.players.map((p) => p.id), round: null, results: [] };
     room.lastEvent = null;
     newRound(room, 1);
-    changed(room); driveBots(room);
+    changed(room); driveBots(room, botSuggestion);
   }
-  function setup(room, player, body) {
+  function setup(room, player, body, dictionaryMatch) {
     phase(room, 'setup'); wordmaster(room, player, true);
-    bodyFields(body, ['prompt', 'options', 'correctIndex']);
+    bodyFields(body, ['prompt', 'options', 'correctIndex', 'sense']);
     const prompt = text(body.prompt, 'prompt', 120);
     if (!Array.isArray(body.options) || body.options.length !== 5) fail(400, 'INVALID_INPUT', 'Exactly five options are required.');
     const values = body.options.map((value) => text(value, 'option', 80));
@@ -289,6 +301,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     const options = values.map((value) => ({ id: id(), text: value }));
     const round = room.game.round;
     round.prompt = prompt; round.correctId = options[body.correctIndex].id; round.options = shuffle(options);
+    if (dictionaryMatch) { round.dictionaryVerified = dictionaryMatch.verified; round.dictionarySense = dictionaryMatch.sense; }
     room.phase = 'initial-choices'; changed(room); driveBots(room);
   }
   function option(round, body) {
@@ -321,11 +334,11 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     if (round.final.size === 2) finishRound(room, round);
     changed(room); driveBots(room);
   }
-  function advance(room, player) {
+  function advance(room, player, botSuggestion) {
     phase(room, 'round-result'); host(room, player);
     if (room.game.round.number === room.roundCount) room.phase = 'game-result';
     else newRound(room, room.game.round.number + 1);
-    changed(room); driveBots(room);
+    changed(room); driveBots(room, botSuggestion);
   }
   function snapshot(room, player) {
     const game = room.game;

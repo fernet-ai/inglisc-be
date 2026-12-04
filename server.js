@@ -17,7 +17,7 @@ function createApp(options = {}) {
     next();
   });
   app.use(express.json({ limit: '16kb' }));
-  app.use('/lobby', lobbyRoutes(store));
+  app.use('/lobby', lobbyRoutes(store, options.lexicon));
   app.get('/', (req, res) => res.send('Sei su InGlisc GaMe!'));
   app.get('/mella', (req, res) => res.send('Caramella ti adoro ❤️ 🍬'));
   app.get('/health', (req, res) => res.json({ status: 'ok', uptimeSeconds: Math.floor(process.uptime()), environment: options.environment || process.env.ENVIRONMENT || 'development' }));
