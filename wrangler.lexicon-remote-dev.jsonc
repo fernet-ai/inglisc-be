@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "inglisc-be-remote-d1-dev",
+  "main": "cloudflare-worker.mjs",
+  "compatibility_date": "2026-11-21",
+  "vars": {
+    "ENVIRONMENT": "development",
+    "ALLOWED_ORIGINS": ""
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "GAME_COORDINATOR",
+        "class_name": "GameCoordinator"
+      }
+    ]
+  },
+  "exports": {
+    "GameCoordinator": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "LEXICON",
+      "database_name": "inglisc-lexicon",
+      "database_id": "1f4b366b-4c9e-4c5d-ac32-dc617107dec6",
+      "remote": true
+    }
+  ]
+}

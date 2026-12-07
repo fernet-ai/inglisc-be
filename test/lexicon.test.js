@@ -5,7 +5,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { createLexicon } = require('../services/lexicon');
 
-function fixture() {
+function fixture(extraRarePrompts = 0) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(fs.readFileSync(path.join(__dirname, '../services/lexicon-schema.sql'), 'utf8'));
   sqlite.exec(`INSERT INTO lexicon_entries VALUES (1, 'penna', 'penna', 'noun', '[]', '[]', 100),
@@ -17,11 +17,19 @@ function fixture() {
     (4, 3, 'house', 'house', 'edificio', '[]', 'unknown'), (5, 4, 'cat', 'cat', 'animale', '[]', 'unknown'),
     (6, 5, 'silver', 'silver', '(raro) argento', '[]', 'rare'), (7, 5, 'moon', 'moon', 'satellite', '[]', 'unknown'),
     (8, 6, 'xylophone', 'xylophone', 'strumento musicale', '[]', 'unknown');`);
+  for (let index = 0; index < extraRarePrompts; index += 1) {
+    const entryId = index + 7;
+    const translationId = index + 9;
+    const prompt = `parola-rara-${index}`;
+    const translation = `rare-translation-${index}`;
+    sqlite.prepare('INSERT INTO lexicon_entries VALUES (?, ?, ?, ?, ?, ?, ?)').run(entryId, prompt, prompt, 'noun', '[]', '[]', 20000 + index);
+    sqlite.prepare('INSERT INTO lexicon_translations VALUES (?, ?, ?, ?, ?, ?, ?)').run(translationId, entryId, translation, translation, 'significato raro specifico', '[]', 'rare');
+  }
   const db = { prepare(sql) { return { async first() { return sqlite.prepare(sql).get() || null; }, bind(...args) { return {
     async first() { return sqlite.prepare(sql).get(...args) || null; },
     async all() { return { results: sqlite.prepare(sql).all(...args) }; },
   }; } }; } };
-  return { sqlite, lexicon: createLexicon(db, () => 0) };
+  return { sqlite, db, lexicon: createLexicon(db, () => 0) };
 }
 
 test('lookup includes translations from all entries for a prompt', async () => {
@@ -43,8 +51,18 @@ test('suggestion excludes competing translations across all meanings', async () 
   sqlite.close();
 });
 
-test('rare meanings of common words can appear in the difficult tier', async () => {
-  const { sqlite, lexicon } = fixture();
+test('a lone explicitly rare prompt does not dominate difficult suggestions', async () => {
+  const { sqlite, db } = fixture();
+  const numbers = [0, 0, 0];
+  const lexicon = createLexicon(db, () => numbers.shift() ?? 0);
+  const suggestion = await lexicon.suggestion('difficile');
+  assert.equal(suggestion.prompt, 'xilofono');
+  assert.equal(suggestion.wordRarityKnown, false);
+  sqlite.close();
+});
+
+test('rare meanings remain available when the rare prompt pool is broad enough', async () => {
+  const { sqlite, lexicon } = fixture(19);
   const suggestion = await lexicon.suggestion('difficile');
   assert.equal(suggestion.prompt, 'luna');
   assert.equal(suggestion.translation, 'silver');
@@ -61,7 +79,7 @@ test('a topic label alone is not treated as an explanation', async () => {
 });
 
 test('words with unknown frequency can be suggested without claiming they are rare', async () => {
-  const { sqlite } = fixture();
+  const { sqlite } = fixture(19);
   const numbers = [0.5, 0, 0];
   const db = { prepare(sql) { return { async first() { return sqlite.prepare(sql).get() || null; }, bind(...args) { return {
     async first() { return sqlite.prepare(sql).get(...args) || null; },

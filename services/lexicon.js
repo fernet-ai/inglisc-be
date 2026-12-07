@@ -1,5 +1,6 @@
 const key = value => String(value || '').normalize('NFKC').trim().toLowerCase();
 const ranges = { facile: [1, 2000], medio: [2001, 10000], difficile: [10001, Number.MAX_SAFE_INTEGER] };
+const minRarePrompts = 20;
 const hasContext = `length(trim(CASE WHEN substr(trim(t.sense), 1, 1) = '(' AND instr(t.sense, ')') > 0
   THEN substr(t.sense, instr(t.sense, ')') + 1) ELSE t.sense END)) >= 3`;
 
@@ -17,15 +18,29 @@ function createLexicon(db, random = Math.random) {
     const max = await db.prepare('SELECT MAX(id) AS max_id FROM lexicon_translations').first();
     let entry;
     let rareAnswer;
-    if (difficulty === 'difficile' && random() < 0.25 && max?.max_id) {
-      const start = 1 + Math.floor(random() * max.max_id);
-      const findRare = async first => db.prepare(`SELECT e.id, e.prompt, e.pos, e.synonyms, e.frequency_rank, t.translation, t.sense
-        FROM lexicon_translations t JOIN lexicon_entries e ON e.id = t.entry_id
-        WHERE t.sense_rarity = 'rare' AND t.id >= ? AND ${hasContext} AND length(t.translation) <= 80
-        AND e.pos IN ('noun', 'verb', 'adj', 'adv') AND length(e.prompt) <= 120
-        ORDER BY t.id LIMIT 1`).bind(first).first();
-      entry = await findRare(start) || await findRare(1);
-      if (entry) rareAnswer = { translation: entry.translation, sense: entry.sense };
+    if (difficulty === 'difficile' && max?.max_id && random() < 0.25) {
+      const rarePool = await db.prepare(`SELECT COUNT(DISTINCT e.prompt_key) AS count
+        FROM lexicon_entries e
+        WHERE e.pos IN ('noun', 'verb', 'adj', 'adv') AND length(e.prompt) <= 120
+        AND EXISTS (SELECT 1 FROM lexicon_translations t WHERE t.entry_id = e.id
+          AND t.sense_rarity = 'rare' AND ${hasContext} AND length(t.translation) <= 80)`).first();
+      if (rarePool?.count >= minRarePrompts) {
+        const offset = Math.floor(random() * rarePool.count);
+        const prompt = await db.prepare(`SELECT e.prompt_key
+          FROM lexicon_entries e
+          WHERE e.pos IN ('noun', 'verb', 'adj', 'adv') AND length(e.prompt) <= 120
+          AND EXISTS (SELECT 1 FROM lexicon_translations t WHERE t.entry_id = e.id
+            AND t.sense_rarity = 'rare' AND ${hasContext} AND length(t.translation) <= 80)
+          GROUP BY e.prompt_key ORDER BY e.prompt_key LIMIT 1 OFFSET ?`).bind(offset).first();
+        if (prompt) {
+          entry = await db.prepare(`SELECT e.id, e.prompt, e.pos, e.synonyms, e.frequency_rank, t.translation, t.sense
+            FROM lexicon_entries e JOIN lexicon_translations t ON t.entry_id = e.id
+            WHERE e.prompt_key = ? AND e.pos IN ('noun', 'verb', 'adj', 'adv') AND length(e.prompt) <= 120
+            AND t.sense_rarity = 'rare' AND ${hasContext} AND length(t.translation) <= 80
+            ORDER BY e.id, t.id LIMIT 1`).bind(prompt.prompt_key).first();
+          if (entry) rareAnswer = { translation: entry.translation, sense: entry.sense };
+        }
+      }
     }
     if (!entry && difficulty === 'difficile' && random() < 0.2) {
       const maximum = await db.prepare('SELECT MAX(id) AS max_id FROM lexicon_entries').first();
