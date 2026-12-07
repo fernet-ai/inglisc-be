@@ -70,7 +70,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     if (!room) fail(404, 'ROOM_NOT_FOUND', 'Room not found or expired.');
     return room;
   }
-  function makePlayer(nickname) { return { id: id(), token: token(), nickname, isBot: false, score: 0, lastSeen: now() }; }
+  function makePlayer(nickname) { return { id: id(), token: token(), nickname, isBot: false, score: 0, lastSeen: now(), miniGameWon: false, hintUsed: false, hintedOptionId: null }; }
   function create(body) {
     bodyFields(body, ['nickname', 'roundCount']);
     const nickname = text(body.nickname, 'nickname', 30);
@@ -82,7 +82,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     let code;
     do { code = Array.from({ length: 6 }, () => alphabet[crypto.randomInt(alphabet.length)]).join(''); } while (rooms.has(code));
     const player = makePlayer(nickname);
-    const room = { code, creatorNickname: nickname, players: [player], hostId: player.id, roundCount, phase: 'waiting', rev: 1, lastActive: now(), game: null, lastEvent: null };
+    const room = { code, creatorNickname: nickname, players: [player], hostId: player.id, roundCount, phase: 'waiting', rev: 1, lastActive: now(), game: null, lastEvent: null, miniGameWinners: new Set() };
     rooms.set(code, room);
     return { room, player };
   }
@@ -158,6 +158,11 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     if ((room.game.round.wordmasterId === player.id) !== required) fail(403, 'FORBIDDEN', required ? 'Only the wordmaster can perform this action.' : 'The wordmaster cannot perform this action.');
   }
   function newRound(room, number) {
+    room.players.forEach((player) => {
+      player.miniGameWon = false;
+      player.hintUsed = false;
+      player.hintedOptionId = null;
+    });
     room.game.round = { id: id(), number, wordmasterId: room.game.order[(number - 1) % room.game.order.length], prompt: null, options: [], correctId: null, initial: new Map(), discardedId: null, final: new Map(), result: null };
     room.phase = 'setup';
   }
@@ -330,14 +335,44 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     if (round.final.has(player.id)) fail(409, 'ALREADY_SUBMITTED', 'Final choice is already confirmed.');
     const selected = option(round, body);
     if (selected === round.discardedId) fail(400, 'INVALID_OPTION', 'The discarded option cannot be selected.');
+    if (selected === player.hintedOptionId) fail(400, 'INVALID_OPTION', 'The hinted option is known to be incorrect.');
     round.final.set(player.id, selected);
     if (round.final.size === 2) finishRound(room, round);
     changed(room); driveBots(room);
   }
+  function recordMiniGameWin(room, player) {
+    wordmaster(room, player, false);
+    if (room.game.round.number && !room.miniGameWinners.has(player.id)) {
+      room.miniGameWinners.add(player.id);
+      player.miniGameWon = true;
+      changed(room);
+    }
+  }
+  function useHint(room, player, body) {
+    const game = room.game;
+    if (!game || !game.round) fail(409, 'INVALID_PHASE', 'No active round.');
+    phase(room, 'final-choices');
+    wordmaster(room, player, false);
+    if (player.hintUsed) fail(409, 'ALREADY_USED', 'Hint already used in this round.');
+    if (!room.miniGameWinners.has(player.id)) fail(403, 'FORBIDDEN', 'Player did not win the mini-game.');
+    bodyFields(body, []);
+    const round = game.round;
+    const availableWrongs = round.options.filter(o => o.id !== round.correctId && o.id !== round.discardedId);
+    if (availableWrongs.length > 0) {
+      const hintedOption = availableWrongs[Math.min(availableWrongs.length - 1, Math.floor(random() * availableWrongs.length))];
+      player.hintedOptionId = hintedOption.id;
+      player.hintUsed = true;
+      changed(room);
+    }
+  }
   function advance(room, player, botSuggestion) {
     phase(room, 'round-result'); host(room, player);
     if (room.game.round.number === room.roundCount) room.phase = 'game-result';
-    else newRound(room, room.game.round.number + 1);
+    else {
+      newRound(room, room.game.round.number + 1);
+      room.players.forEach(p => { p.hintUsed = false; });
+      room.miniGameWinners.clear();
+    }
     changed(room); driveBots(room, botSuggestion);
   }
   function snapshot(room, player) {
@@ -349,7 +384,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
       const shared = r.initial.size === 2;
       round = {
         id: r.id, number: r.number, wordmasterId: r.wordmasterId, prompt: r.prompt,
-        options: r.options, discardedOptionId: r.discardedId,
+        options: r.options, discardedOptionId: r.discardedId, hintedOptionId: player.hintedOptionId || null,
         initialSubmittedPlayerIds: [...r.initial.keys()],
         initialChoices: participants.filter((p) => shared || p.id === player.id).filter((p) => r.initial.has(p.id)).map((p) => ({ playerId: p.id, optionId: r.initial.get(p.id) })),
         finalConfirmedPlayerIds: [...r.final.keys()],
@@ -362,7 +397,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
       }
     }
     return { code: room.code, rev: room.rev, phase: room.phase, hostId: room.hostId, roundCount: room.roundCount, totalRounds: room.roundCount, me: player.id,
-      players: room.players.map(({ id, nickname, score, isBot, botDifficulty }) => ({ id, nickname, score, isBot, ...(isBot ? { botDifficulty } : {}) })),
+      players: room.players.map(({ id, nickname, score, isBot, botDifficulty, miniGameWon, hintUsed }) => ({ id, nickname, score, isBot, miniGameWon, hintUsed, ...(isBot ? { botDifficulty } : {}) })),
       lastEvent: room.lastEvent, round, results: game ? game.results : [], ranking };
   }
   function activeCount() {
@@ -405,7 +440,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
     if (inbox.count() >= 200) fail(503, 'MESSAGES_FULL', 'Message inbox is full.');
     inbox.add({ id: id(), message, createdAt: new Date(now()).toISOString() });
   }
-  return { create, join, addBot, removeBot, setBotDifficulty, get, authenticate, leave, start, setup, initial, discard, confirm, advance, snapshot, sweep, activeCount, openLobbies, coffeeCount: () => coffeeCount, offerCoffee,
+  return { create, join, addBot, removeBot, setBotDifficulty, get, authenticate, leave, start, setup, initial, discard, confirm, advance, snapshot, sweep, activeCount, openLobbies, coffeeCount: () => coffeeCount, offerCoffee, recordMiniGameWin, useHint,
     addMessage, messages: () => inbox.list(), deleteMessage: messageId => inbox.delete(messageId),
     exportState: () => ({ rooms: [...rooms], coffeeCount }) };
 }

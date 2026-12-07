@@ -464,6 +464,41 @@ test('three rounds rotate in entry order, tie rankings, results and rematch rese
   assert.deepEqual(replay.results, []); assert.equal(replay.ranking, null);
 });
 
+test('mini-game winner can reveal a private wrong answer during final choices', async (t) => {
+  const req = await fixture(t);
+  const { call, get } = await players(req);
+  await call('start', 0);
+  const ids = await setupRound(call, 0);
+  await call('mini-game-win', 1);
+  const before = (await get(1)).json.snapshot;
+  assert.equal(before.players.find(player => player.id === before.me).miniGameWon, true);
+  error(await call('use-hint', 1), 409, 'INVALID_PHASE');
+
+  await call('initial-choice', 1, choice(ids.cat));
+  await call('initial-choice', 2, choice(ids.dog));
+  await call('discard', 0, choice(ids.horse));
+  const used = await call('use-hint', 1, {});
+  assert.equal(used.status, 200);
+  const hintedId = used.json.snapshot.round.hintedOptionId;
+  assert.ok(hintedId);
+  assert.notEqual(hintedId, ids.cat);
+  assert.notEqual(hintedId, ids.horse);
+  assert.equal(used.json.snapshot.players.find(player => player.id === used.json.snapshot.me).hintUsed, true);
+
+  const otherPlayer = (await get(2)).json.snapshot;
+  assert.equal(otherPlayer.round.hintedOptionId, null);
+  assert.equal(otherPlayer.players.find(player => player.id === otherPlayer.me).hintUsed, false);
+  error(await call('confirm', 1, choice(hintedId)), 400, 'INVALID_OPTION');
+  await call('confirm', 1, choice(ids.cat));
+  await call('confirm', 2, choice(ids.dog));
+  await call('advance', 0);
+  const nextRound = (await get(1)).json.snapshot;
+  const resetPlayer = nextRound.players.find(player => player.id === nextRound.me);
+  assert.equal(resetPlayer.miniGameWon, false);
+  assert.equal(resetPlayer.hintUsed, false);
+  assert.equal(nextRound.round.hintedOptionId, null);
+});
+
 test('leaving during game aborts and clears all scores; new player can start', async (t) => {
   const req = await fixture(t);
   const { code, call, get, ps } = await players(req);
