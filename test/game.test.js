@@ -434,7 +434,8 @@ for (const testCase of [
 }
 
 test('three rounds rotate in entry order, tie rankings, results and rematch reset', async (t) => {
-  const req = await fixture(t);
+  let currentTime = 1000;
+  const req = await fixture(t, { now: () => currentTime, random: () => 0 });
   const { call, get, ps } = await players(req);
   await call('start', 0);
   const roundIds = new Set();
@@ -450,18 +451,76 @@ test('three rounds rotate in entry order, tie rankings, results and rematch rese
     await call('discard', master, choice(ids.dog));
     for (const i of guessers) await call('confirm', i, choice(ids.cat));
     const result = (await call('advance', 0)).json.snapshot;
-    assert.equal(result.phase, master === 2 ? 'game-result' : 'setup');
+    assert.equal(result.phase, master === 2 ? 'tie-break' : 'setup');
     assert.equal(result.results.length, master + 1);
   }
+  const tie = (await get(2)).json.snapshot;
+  assert.deepEqual(tie.players.map((p) => p.score), [6, 6, 6]);
+  assert.deepEqual(tie.tieBreak.scores.map(entry => entry.score), [0, 0, 0]);
+  assert.ok(tie.tieBreak.card);
+  assert.equal(Object.hasOwn(tie.tieBreak.card, 'isCorrect'), false);
+  error(await call('tie-break-answer', 0, { cardId: 'stale-card', correct: true }), 409, 'INVALID_CARD');
+  const firstCard = (await get(0)).json.snapshot.tieBreak.card;
+  await call('tie-break-answer', 0, { cardId: firstCard.id, correct: true });
+  const nextCard = (await get(1)).json.snapshot.tieBreak.card;
+  await call('tie-break-answer', 1, { cardId: nextCard.id, correct: false });
+  const live = (await get(2)).json.snapshot.tieBreak;
+  assert.deepEqual(live.scores.map(entry => entry.score), [1, -2, 0]);
+  currentTime += 60_000;
   const end = (await get(2)).json.snapshot;
-  assert.deepEqual(end.players.map((p) => p.score), [6, 6, 6]);
-  assert.deepEqual(end.ranking.map((r) => r.rank), [1, 1, 1]);
+  assert.equal(end.phase, 'game-result');
+  assert.equal(end.tieBreakWinnerId, ps[0].playerId);
+  assert.deepEqual(end.ranking.map((r) => r.rank), [1, 2, 2]);
   error(await call('rematch', 1), 403, 'FORBIDDEN');
   const replay = (await call('rematch', 0)).json.snapshot;
   assert.equal(replay.phase, 'setup'); assert.equal(replay.round.wordmasterId, ps[0].playerId);
   assert.ok(!roundIds.has(replay.round.id));
   assert.deepEqual(replay.players.map((p) => p.score), [0, 0, 0]);
   assert.deepEqual(replay.results, []); assert.equal(replay.ranking, null);
+});
+
+test('tie-break bot scores reflect their configured difficulty', () => {
+  const store = createStore({ now: () => 1000, random: () => 0.3 });
+  const { room, player } = store.create({ nickname: 'Ada' });
+  const easy = store.addBot(room, player);
+  const hard = store.addBot(room, player);
+  store.setBotDifficulty(room, player, { playerId: easy.id, difficulty: 'facile' });
+  store.setBotDifficulty(room, player, { playerId: hard.id, difficulty: 'difficile' });
+  store.start(room, player);
+  room.phase = 'round-result';
+  room.game.round.number = room.roundCount;
+  player.score = 0;
+  easy.score = 3;
+  hard.score = 3;
+
+  store.advance(room, player);
+  const result = store.snapshot(room, player);
+
+  assert.equal(result.phase, 'game-result');
+  assert.equal(result.tieBreakWinnerId, hard.id);
+  assert.deepEqual(result.tieBreakResult.scores.map(entry => entry.score), [14, 34]);
+});
+
+test('a tied tie-break starts another round with only the leaders', () => {
+  let currentTime = 1000;
+  const store = createStore({ now: () => currentTime, random: () => 0 });
+  const { room, player } = store.create({ nickname: 'Ada' });
+  const second = store.join(room, { nickname: 'Bob' });
+  const third = store.join(room, { nickname: 'Cat' });
+  store.start(room, player);
+  room.phase = 'round-result';
+  room.game.round.number = room.roundCount;
+  player.score = 0;
+  second.score = 5;
+  third.score = 5;
+
+  store.advance(room, player);
+  currentTime += 60_000;
+  const repeated = store.snapshot(room, second);
+
+  assert.equal(repeated.phase, 'tie-break');
+  assert.equal(repeated.tieBreak.number, 2);
+  assert.deepEqual(repeated.tieBreak.participantIds, [second.id, third.id]);
 });
 
 test('mini-game winner can reveal a private wrong answer during final choices', async (t) => {

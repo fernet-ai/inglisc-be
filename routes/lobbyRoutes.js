@@ -82,6 +82,7 @@ module.exports = function lobbyRoutes(store, lexicon) {
 	action('initial-choice', store.initial, true);
 	action('discard', store.discard, true);
 	action('confirm', store.confirm, true);
+	action('tie-break-answer', store.answerTieBreak, true);
 	action('mini-game-win', store.recordMiniGameWin);
 	action('use-hint', store.useHint, true);
 	router.post('/:code/advance', async (req, res) => {

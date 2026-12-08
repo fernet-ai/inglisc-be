@@ -31,6 +31,8 @@ GET /health
 
 The Worker entry point is `cloudflare-worker.mjs`. It forwards the existing Express API to one SQLite-backed Durable Object, which keeps lobby state consistent across requests and restores it after an isolate restarts.
 
+The Worker also exposes an authenticated WebSocket at `/live` for immediate lobby snapshots and live tie-break scores. The app keeps HTTP polling as a reconnect/offline fallback; standalone Node/Render deployments do not provide the WebSocket endpoint.
+
 Install dependencies and run locally:
 
 ```bash
