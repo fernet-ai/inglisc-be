@@ -460,6 +460,8 @@ test('three rounds rotate in entry order, tie rankings, results and rematch rese
   assert.ok(tie.tieBreak.card);
   assert.equal(Object.hasOwn(tie.tieBreak.card, 'isCorrect'), false);
   assert.equal(Object.hasOwn(tie.tieBreak.card, 'translation'), false);
+  assert.ok(tie.tieBreak.upcoming.length > 0);
+  assert.equal(tie.tieBreak.upcoming.some(card => 'isCorrect' in card || 'translation' in card), false);
   error(await call('tie-break-answer', 0, { cardId: 'stale-card', correct: true }), 409, 'INVALID_CARD');
   const firstCard = (await get(0)).json.snapshot.tieBreak.card;
   await call('tie-break-answer', 0, { cardId: firstCard.id, correct: true });

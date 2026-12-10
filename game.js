@@ -485,6 +485,10 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
       changed(room);
     }
   }
+  function upcomingTieBreakCards(state) {
+    if (!state?.cards) return [];
+    return state.cards.slice(state.cardIndex + 1, state.cardIndex + 4).map(card => ({ id: card.id, prompt: card.prompt, option: card.option }));
+  }
   function answerTieBreak(room, player, body) {
     processTieBreak(room);
     phase(room, 'tie-break');
@@ -564,6 +568,8 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
         const card = state?.cards?.[state.cardIndex];
         return card ? { id: card.id, prompt: card.prompt, option: card.option } : null;
       })(),
+      // The next cards (without answers) let the client move on instantly while answers are in flight.
+      upcoming: upcomingTieBreakCards(tieBreak.players.get(player.id)),
       answered: tieBreak.players.get(player.id)?.cardIndex ?? null,
     } : null;
     return { code: room.code, rev: room.rev, phase: room.phase, hostId: room.hostId, roundCount: room.roundCount, totalRounds: room.roundCount, me: player.id,
