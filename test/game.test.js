@@ -459,6 +459,7 @@ test('three rounds rotate in entry order, tie rankings, results and rematch rese
   assert.deepEqual(tie.tieBreak.scores.map(entry => entry.score), [0, 0, 0]);
   assert.ok(tie.tieBreak.card);
   assert.equal(Object.hasOwn(tie.tieBreak.card, 'isCorrect'), false);
+  assert.equal(Object.hasOwn(tie.tieBreak.card, 'translation'), false);
   error(await call('tie-break-answer', 0, { cardId: 'stale-card', correct: true }), 409, 'INVALID_CARD');
   const firstCard = (await get(0)).json.snapshot.tieBreak.card;
   await call('tie-break-answer', 0, { cardId: firstCard.id, correct: true });
@@ -470,6 +471,7 @@ test('three rounds rotate in entry order, tie rankings, results and rematch rese
   const end = (await get(2)).json.snapshot;
   assert.equal(end.phase, 'game-result');
   assert.equal(end.tieBreakWinnerId, ps[0].playerId);
+  assert.deepEqual(end.tieBreakResult.wordsByPlayer[ps[0].playerId], [{ prompt: firstCard.prompt, text: firstCard.option }]);
   assert.deepEqual(end.ranking.map((r) => r.rank), [1, 2, 2]);
   error(await call('rematch', 1), 403, 'FORBIDDEN');
   const replay = (await call('rematch', 0)).json.snapshot;
@@ -521,6 +523,22 @@ test('a tied tie-break starts another round with only the leaders', () => {
   assert.equal(repeated.phase, 'tie-break');
   assert.equal(repeated.tieBreak.number, 2);
   assert.deepEqual(repeated.tieBreak.participantIds, [second.id, third.id]);
+
+  const firstRoundSecondCard = repeated.tieBreak.card;
+  const firstRoundThirdCard = store.snapshot(room, third).tieBreak.card;
+  store.answerTieBreak(room, second, { cardId: firstRoundSecondCard.id, correct: true });
+  store.answerTieBreak(room, third, { cardId: firstRoundThirdCard.id, correct: true });
+  currentTime += 60_000;
+
+  const finalRound = store.snapshot(room, second);
+  const finalRoundThirdCard = store.snapshot(room, third).tieBreak.card;
+  store.answerTieBreak(room, second, { cardId: finalRound.tieBreak.card.id, correct: true });
+  store.answerTieBreak(room, third, { cardId: finalRoundThirdCard.id, correct: false });
+  currentTime += 60_000;
+
+  const result = store.snapshot(room, second);
+  assert.equal(result.phase, 'game-result');
+  assert.equal(result.tieBreakResult.wordsByPlayer[second.id].length, 2);
 });
 
 test('mini-game winner can reveal a private wrong answer during final choices', async (t) => {

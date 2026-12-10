@@ -270,7 +270,7 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
         const wrongOptions = botTranslations.filter(candidate => !valid.has(key(candidate)));
         if (wrongOptions.length) option = wrongOptions[Math.min(wrongOptions.length - 1, Math.floor(random() * wrongOptions.length))];
       }
-      cards.push({ id: id(), prompt, option, isCorrect });
+      cards.push({ id: id(), prompt, option, translation, isCorrect });
       if (cards.length === TIE_BREAK_CARD_COUNT) break;
     }
     return cards;
@@ -326,13 +326,14 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
       }));
       const highestScore = Math.max(...scores.map(entry => entry.score));
       const leaders = scores.filter(entry => entry.score === highestScore).map(entry => entry.playerId);
-      room.game.tieBreakHistory.push({ number: tieBreak.number, participantIds: tieBreak.participantIds, scores });
+      const wordsByPlayer = Object.fromEntries(tieBreak.participantIds.map(playerId => {
+        const state = tieBreak.players.get(playerId);
+        const words = (state?.cards || []).slice(0, state?.cardIndex || 0).map(card => ({ prompt: card.prompt, text: card.translation }));
+        return [playerId, words];
+      }));
+      room.game.tieBreakHistory.push({ number: tieBreak.number, participantIds: tieBreak.participantIds, scores, wordsByPlayer });
       if (leaders.length === 1) {
-        room.game.tieBreakWinnerId = leaders[0];
-        room.game.tieBreakResult = room.game.tieBreakHistory.at(-1);
-        room.game.tieBreak = null;
-        room.phase = 'game-result';
-        changed(room);
+        finishTieBreak(room, leaders[0]);
         return;
       }
 
@@ -340,16 +341,28 @@ function createStore({ ttlMs = 24 * 60 * 60 * 1000, now = Date.now, random = Mat
       if (allBots && fastForwardRounds >= 50) {
         const winner = leaders.map(playerId => room.players.find(player => player.id === playerId))
           .sort((a, b) => (tieBreakBotProfile[b.botDifficulty]?.accuracy || 0) - (tieBreakBotProfile[a.botDifficulty]?.accuracy || 0))[0];
-        room.game.tieBreakWinnerId = winner.id;
-        room.game.tieBreakResult = room.game.tieBreakHistory.at(-1);
-        room.game.tieBreak = null;
-        room.phase = 'game-result';
-        changed(room);
+        finishTieBreak(room, winner.id);
         return;
       }
       fastForwardRounds = allBots ? fastForwardRounds + 1 : 0;
       startTieBreak(room, leaders, tieBreak.number + 1, allBots);
     }
+  }
+  function finishTieBreak(room, winnerId) {
+    const wordsByPlayer = {};
+    const lastScores = new Map();
+    for (const result of room.game.tieBreakHistory) {
+      for (const entry of result.scores) lastScores.set(entry.playerId, entry);
+      for (const [playerId, words] of Object.entries(result.wordsByPlayer || {})) {
+        wordsByPlayer[playerId] ||= [];
+        wordsByPlayer[playerId].push(...words);
+      }
+    }
+    room.game.tieBreakWinnerId = winnerId;
+    room.game.tieBreakResult = { ...room.game.tieBreakHistory.at(-1), scores: [...lastScores.values()], wordsByPlayer };
+    room.game.tieBreak = null;
+    room.phase = 'game-result';
+    changed(room);
   }
   function driveBots(room, botSuggestion) {
     for (let step = 0; step < 12; step++) {
